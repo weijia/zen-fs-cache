@@ -128,6 +128,21 @@ export class CachedFileSystem {
   // ---------------------------------------------------------------------------
 
   async readFile(path: string): Promise<Uint8Array> {
+    try {
+      return await this.readFileCached(path);
+    } catch (err) {
+      if (this.isNotFound(err)) {
+        // The cached parent listing still advertises this path, so every caller
+        // keeps re-reading a file we have just proved gone (each attempt costs a
+        // 404 round trip). Drop the stale dir entry so the next readdir() re-reads
+        // it from the inner FS instead of reusing the phantom name.
+        await this.invalidateMeta(path);
+      }
+      throw err;
+    }
+  }
+
+  private async readFileCached(path: string): Promise<Uint8Array> {
     const key = `file:${path}`;
     const cached = await this.store.get(key);
 
@@ -160,7 +175,10 @@ export class CachedFileSystem {
           }
         }
         // rev === undefined → fall through to readFileMeta
-      } catch {
+      } catch (err) {
+        // A 404 from the inner read must not be swallowed here: falling through
+        // would immediately re-read the same missing path a second time.
+        if (this.isNotFound(err)) throw err;
         // getRevision itself failed → fall through to readFileMeta
       }
     }
